@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Ruff lint
+        run: uvx ruff check --no-fix src tests benchmarks scripts
+      - name: Lockfile check
+        run: uv lock --check
+      - name: Build and verify wheel
+        run: |
+          uv build --wheel
+          python3 scripts/check_wheel.py dist/goodfire_inference-*.whl
+      - name: Pure-Python MMP tests
+        env:
+          PYTHONPATH: src
+        run: uvx --with pytest pytest tests/test_mmp.py

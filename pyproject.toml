@@ -1,0 +1,46 @@
+[project]
+name = "goodfire-inference"
+version = "0.6.0"
+description = "linear meanmax, covariance span, and monitoring probes over packed sequences"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+# Validated on torch 2.11.0+cu130 / triton 3.6.0 and torch 2.13.0+cu130 /
+# triton 3.7.1; the gluon kernels use experimental APIs that older Tritons lack.
+dependencies = [
+    "safetensors>=0.4",
+    "torch>=2.11",
+    "triton>=3.6",
+]
+
+[project.optional-dependencies]
+hf = ["huggingface-hub>=0.20"]
+
+[dependency-groups]
+dev = ["pytest>=8.4.2"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# The wheel ships only the package modules (plus README.md as metadata and
+# LICENSE), never tests/, benchmarks/, docs/, or scripts/; scripts/check_wheel.py
+# enforces this.
+[tool.hatch.build.targets.wheel]
+packages = ["src/goodfire_inference"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src/goodfire_inference"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "UP", "B", "SIM", "I"]
+ignore = ["E501", "E731", "UP007"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["goodfire_inference"]

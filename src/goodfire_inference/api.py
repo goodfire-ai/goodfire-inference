@@ -30,7 +30,7 @@ from collections.abc import Iterable, Sequence
 import torch
 import triton
 
-from . import _common, covariance, pooled, probe_file
+from . import _common, covariance, meanmax_window, pooled, probe_file
 from .covariance import _Covariance, _CovarianceBatch
 from .meanmax_window import MAX_SPAN_WINDOW, MAX_WINDOW
 from .rolling_mean import (
@@ -198,6 +198,12 @@ class Probe:
     @property
     def device(self) -> torch.device:
         return self.weight.device
+
+    @property
+    def scores_open_spans(self) -> bool:
+        """Whether it is a span probe, whose open span ``probe_score_open_spans`` reads."""
+        aggregation = self._aggregation
+        return isinstance(aggregation, _Covariance) or aggregation.span_patterns is not None
 
     # compiled mean-max keeps the request's last W intermediates per output, the running
     # max of its complete-window means, and its length capped at W: [P * W | P | 1].
@@ -501,6 +507,10 @@ class ProbeSet:
         return self.members[0].device
 
     @property
+    def scores_open_spans(self) -> bool:
+        return any(member.scores_open_spans for member in self.members)
+
+    @property
     def span_token_ids(self) -> tuple[frozenset[int], frozenset[int]]:
         """The span probes' (open, close) tokens; empty without a span probe."""
         for member in self.members:
@@ -796,6 +806,48 @@ def probe_fold_decode(
         new_state,
     )
     return scores, new_state
+
+
+def probe_score_open_spans(probe: Probe | ProbeSet, state: torch.Tensor) -> torch.Tensor:
+    """Score the span each request has open: ``state [B, state_width]`` to ``scores [B,
+    output_width]``.
+
+    A span is scored on the row that closes it; a request that ends inside a span gets
+    no such row. Call this on a request's last state to score that span as if it closed
+    there. Outputs without spans, and requests with no span open, are NaN. No host sync.
+    """
+    _check_state(probe, state, int(state.shape[0]))
+    if isinstance(probe, Probe):
+        return _open_span_scores(probe, None, state)
+    scores = state.new_full((int(state.shape[0]), probe.output_width), float("nan"))
+    for g in probe._groups:
+        if g.probe.scores_open_spans:
+            part = _open_span_scores(g.probe, g.cov_batch, state[:, g.state_columns])
+            scores[:, g.output_columns] = part
+    return scores
+
+
+def _open_span_scores(
+    probe: Probe, batch: _CovarianceBatch | None, state: torch.Tensor
+) -> torch.Tensor:
+    aggregation = probe._aggregation
+    if batch is not None:
+        return covariance.open_span_scores(
+            batch.readout, batch.bias, batch.positive, batch.single_state_width, state
+        )
+    if isinstance(aggregation, _Covariance):
+        return covariance.open_span_scores(
+            aggregation.readout[None],
+            aggregation.bias[None],
+            aggregation._mask[None],
+            probe.state_width,
+            state,
+        )
+    if aggregation.span_patterns is not None:
+        return meanmax_window.open_span_scores(
+            aggregation.window, probe.intermediate_width, state
+        )
+    return state.new_full((int(state.shape[0]), probe.output_width), float("nan"))
 
 
 def score_linear_probe(
@@ -1382,6 +1434,8 @@ def warm_up(
                                 )
         for batch in decode_batches:
             probe_fold_decode(probe, scores_buf[:batch], ids_buf[:batch], state_cache[batch])
+    if probe.scores_open_spans:
+        probe_score_open_spans(probe, state_cache[decode_batches[0]])
     torch.cuda.synchronize(dev)
 
 

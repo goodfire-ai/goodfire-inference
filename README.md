@@ -234,9 +234,16 @@ The caller stores it and passes it back on later calls.
 |---|---|
 | `probe.state_width` | FP32 values per request |
 | `probe.initial_state(n)` | Initial state rows for `n` new requests |
+| `probe.scores_open_spans` | Whether the probe (or a set member) is a span probe |
+| `probe_score_open_spans(probe, state)` | `[B, output_width]` scores of the span each request has open (`NaN` for outputs without spans or with no span open) |
 
 The layout inside each row is private. A batch can mix new requests, continuing
 requests, and requests resuming from stored checkpoints.
+
+A span is scored only on the row that closes it. When a request ends inside a
+span (a reply cut at its token budget or by a stop string), call
+`probe_score_open_spans` on its last state to score that span as if it closed
+there.
 
 ### Checkpoints for prefix caching
 

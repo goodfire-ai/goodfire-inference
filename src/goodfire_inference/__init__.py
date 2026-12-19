@@ -16,6 +16,7 @@ if TYPE_CHECKING:
         probe_fwd_continual_prefill,
         probe_fwd_decode,
         probe_fwd_prefill,
+        probe_score_open_spans,
         score_linear_probe,
         warm_up,
     )
@@ -38,6 +39,7 @@ _API_EXPORTS = frozenset(
         "probe_fwd_continual_prefill",
         "probe_fwd_decode",
         "probe_fwd_prefill",
+        "probe_score_open_spans",
         "score_linear_probe",
         "warm_up",
     }
@@ -69,6 +71,7 @@ __all__ = [
     "probe_fwd_decode",
     "probe_fwd_prefill",
     "probe_manifest_metadata",
+    "probe_score_open_spans",
     "score_linear_probe",
     "warm_up",
 ]

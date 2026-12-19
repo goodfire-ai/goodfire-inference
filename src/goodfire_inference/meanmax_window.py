@@ -961,3 +961,19 @@ def _span_fold_kernel(
             KEPT_IDS,
             KEPT_ROWS,
         )
+
+
+def open_span_scores(window: int, width: int, state: torch.Tensor) -> torch.Tensor:
+    """``[B, S]`` scores of the span each request has open, from a span state ``[B, ...]``
+    that starts ``[rows window * S | max S | count 1 | open 1]``; NaN where none is open.
+    The closing row's formula without a closing row. No host sync."""
+    batch = int(state.shape[0])
+    rows = state[:, : window * width].reshape(batch, window, width)
+    best = state[:, window * width : (window + 1) * width]
+    count = state[:, (window + 1) * width, None]
+    is_open = state[:, (window + 1) * width + 1, None] != 0
+    # the pool is the last ``count`` rows, oldest first
+    pool = torch.arange(window, device=state.device)[None, :] >= window - count
+    plain = torch.where(pool[:, :, None], rows, 0.0).sum(1) / count.clamp(min=1)
+    score = torch.where(count < window, plain, best)
+    return torch.where(is_open & (count > 0), score, float("nan"))

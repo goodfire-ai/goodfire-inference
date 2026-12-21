@@ -77,6 +77,11 @@ and `dist-info` metadata (never `tests/`, `benchmarks/`, `docs/`, or `scripts/`)
 Launch grids are sized from `T`, not the longest sequence, so prefill depends
 only on tensor shapes.
 
+`probe_score_open_spans` reads the open span out of the state: one Triton launch
+per covariance group (`covariance._open_span_kernel`, the closing readout on the
+state's sums and count) and a few torch ops per span mean-max group (the closing
+row's mean-max over the ring, gated by the segment's open flag).
+
 ## Pooled folds
 
 `pooled.py` dispatches mean-max outside the compiled whole-request windows

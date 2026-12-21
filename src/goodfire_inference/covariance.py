@@ -575,3 +575,71 @@ class _CovarianceBatch:
             checkpoints=checkpoints,
             ckpt_index=ckpt_index,
         )
+
+
+@triton.jit
+def _open_span_kernel(
+    state_ptr,
+    readout_ptr,
+    bias_ptr,
+    positive_ptr,
+    out_ptr,
+    state_stride,
+    out_stride,
+    D: tl.constexpr,
+    K: tl.constexpr,
+    SINGLE_STATE_WIDTH: tl.constexpr,
+    EPS: tl.constexpr,
+):
+    """One (request, probe) per program: the readout of its open span, NaN for none."""
+    request = tl.program_id(0).to(tl.int64)
+    probe = tl.program_id(1).to(tl.int64)
+    state = state_ptr + request * state_stride + probe * SINGLE_STATE_WIDTH
+    d = tl.arange(0, D)
+    cells = d[:, None] * D + d[None, :]
+    classes = tl.arange(0, K)
+    count = tl.load(state + D * D)
+    # the fold leaves stale sums in the state once a span closes
+    sums = tl.load(state + cells, mask=count != 0.0, other=0.0)
+    mean = sums / tl.maximum(count, 1.0)
+    row_scale = libdevice.fast_powf(tl.sum(mean * mean, axis=1) + EPS, -3 / 16)
+    column_scale = libdevice.fast_powf(tl.sum(mean * mean, axis=0) + EPS, -3 / 16)
+    normalized = row_scale[:, None] * mean * column_scale[None, :]
+    logits = tl.load(bias_ptr + probe * K + classes)
+    positive = tl.load(positive_ptr + probe * K + classes) != 0
+    for k in tl.static_range(K):
+        weight = tl.load(readout_ptr + probe * (K * D * D) + k * D * D + cells)
+        logit = tl.sum(tl.sum(weight * normalized, axis=1), axis=0)
+        logits += tl.where(classes == k, logit, 0.0)
+    score = _logsumexp(logits, positive) - _logsumexp(logits, ~positive)
+    tl.store(out_ptr + request * out_stride + probe, tl.where(count > 0.0, score, float("nan")))
+
+
+def open_span_scores(
+    readout: torch.Tensor,
+    bias: torch.Tensor,
+    positive: torch.Tensor,
+    single_state_width: int,
+    state: torch.Tensor,
+) -> torch.Tensor:
+    """``[B, G]`` scores of the span each request has open, from the state ``[B, G *
+    single_state_width]`` of ``G`` stacked probes; NaN where none is open. No host sync."""
+    batch, probes = int(state.shape[0]), int(readout.shape[0])
+    if batch == 0:
+        return state.new_empty((0, probes))
+    scores = state.new_empty((batch, probes))
+    assert state.shape[1] == probes * single_state_width and state.stride(1) == 1
+    _open_span_kernel[(batch, probes)](
+        state,
+        readout,
+        bias,
+        positive,
+        scores,
+        state.stride(0),
+        scores.stride(0),
+        D=int(readout.shape[-1]),
+        K=int(readout.shape[1]),
+        SINGLE_STATE_WIDTH=single_state_width,
+        EPS=EPSILON,
+    )
+    return scores
